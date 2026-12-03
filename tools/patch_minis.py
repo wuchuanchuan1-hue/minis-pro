@@ -1,15 +1,9 @@
 #!/usr/bin/env python3
 """Patch Minis Pro (com.openminis.app) so deleting a workspace folder takes effect.
 
-Applies two 4-byte instruction patches to the main Mach-O and repacks the IPA.
+Applies one 4-byte instruction patch to the main Mach-O and repacks the IPA.
 
-  1. G  0x100128D5C   b.ne 0x100128D7C  ->  b 0x100128D7C
-     The FileBrowser delete button action sets a "busy" flag with a get-and-set
-     and bails out whenever the old value was already 1.  The flag is never
-     cleared on the normal path, so after the first delete every later tap only
-     writes a trace log and returns - no delete, no refresh ("nothing happens").
-
-  2. P  0x10013CE70   cbz x21, 0x10013CDB8  ->  b 0x10013CDB8
+  1. P  0x10013CE70   cbz x21, 0x10013CDB8  ->  b 0x10013CDB8
      For directory items the delete closure first removes
      resolvingSymlinksInPath(url) (that call already deletes the folder with all
      its contents and discards its error).  The follow-up check
@@ -20,7 +14,7 @@ Applies two 4-byte instruction patches to the main Mach-O and repacks the IPA.
      Treating "already gone" as success sends execution to the normal success
      tail instead.
 
-Both patch sites are located by a 48-byte signature, never by hard-coded file
+The patch site is located by a 48-byte signature, never by hard-coded file
 offsets, and the tool refuses to patch when a signature is missing or ambiguous.
 
 Usage:
@@ -52,14 +46,6 @@ KNOWN_MD5 = {
 }
 
 PATCHES = [
-    {
-        'label': 'G busy-flag guard bypass',
-        'va': 0x100128D5C,
-        'orig': 0x54000101,   # b.ne 0x100128D7C
-        'new': 0x14000008,    # b    0x100128D7C
-        # 16 bytes before .. 16 bytes after the patched word
-        'sig': '21008052e20318aa00013fd61f04007101010054e12602b021800a91424501b0',
-    },
     {
         'label': 'P already-deleted -> success tail',
         'va': 0x10013CE70,

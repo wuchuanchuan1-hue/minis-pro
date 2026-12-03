@@ -16,7 +16,6 @@ import tempfile
 import zipfile
 
 PATCHES = [
-    ('G busy-flag guard bypass', 0x100128D5C, 0x14000008, '0x100128d7c'),
     ('P already-deleted -> success tail', 0x10013CE70, 0x17FFFFD2, '0x10013cdb8'),
 ]
 BASE = 0x100000000

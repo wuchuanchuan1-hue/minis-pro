@@ -18,10 +18,18 @@ then re-signed and repacked. Everything else stays byte-identical.
 
 ## 修复内容 / What is patched
 
+只改 **1 处、4 字节**：
+
 | # | 地址 / VA | 原始 / original | 修改 / patched | 作用 / effect |
 |---|---|---|---|---|
-| G | `0x100128D5C` | `b.ne 0x100128D7C` (`0x54000101`) | `b 0x100128D7C` (`0x14000008`) | 删除按钮的 busy 标志永不清零 → 第二次以后点删除直接 return（只写日志、不删、不刷新）。改为总是进入删除流程 |
-| P | `0x10013CE70` | `cbz x21, 0x10013CDB8` (`0xB4FFFA55`) | `b 0x10013CDB8` (`0x17FFFFD2`) | 文件夹被“预删除”后，第二次 `removeItem` 必然 ENOENT 并走错误分支（不写云删除队列、不刷新列表）→ 改为把“目标已不存在”当作成功，走正常收尾 |
+| P | `0x10013CE70` | `cbz x21, 0x10013CDB8` (`0xB4FFFA55`) | `b 0x10013CDB8` (`0x17FFFFD2`) | 文件夹被“预删除”后，第二次 `removeItem` 必然 ENOENT 并走错误分支（不写云删除队列、不刷新列表）→ 把“目标已不存在”当作成功，走正常收尾：云删除入队 + 日志 + 刷新列表 |
+
+> **v1 曾额外打了一处 `0x100128D5C`（busy 标志旁路），已删除。**
+> 实测该处会把本应被「正在删除 / 已失效」状态挡住的调用放行进删除闭包，
+> 此时条目已经被释放，崩溃日志显示崩在 `URL.appendingPathComponent` 里的
+> `String._bridgeToObjectiveCImpl`（`EXC_BAD_ACCESS`，PAC 失败），
+> 栈为 `0x10013CD64` ← `0x100128DF0`（均在补丁点之前）。那条“标志永不清零”的判断是错的，
+> 该状态在函数尾部会被还原，属于正常的重入/生命周期保护，不能绕过。
 
 详细的逆向过程见 [`docs/fix-workspace-folder-delete.md`](docs/fix-workspace-folder-delete.md)。
 

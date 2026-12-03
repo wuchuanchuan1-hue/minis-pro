@@ -101,15 +101,30 @@
 
 ## 3. 补丁
 
-### G — 去掉永不清零的 busy 守卫（`0x100128D5C`）
+### 关于 `0x100128D5C` 的 busy 守卫（**不要动**）
 
-```diff
-- 100128d5c: 54 00 01 01   b.ne 0x100128d7c
-+ 100128d5c: 08 00 00 14   b    0x100128d7c
+`0x100128C38` 开头有一次 get-and-set + `cmp w0,#1; b.ne` 的判断，曾误判为
+“标志永不清零，第二次点击无效”，并把 `b.ne` 改成 `b` 强行放行。实测这样做会闪退：
+
+```
+Exception Type: EXC_BAD_ACCESS (SIGSEGV)
+KERN_INVALID_ADDRESS at 0x000001006001d8b0 (possible pointer authentication failure)
+0  libobjc.A.dylib          objc_msgSend + 172
+1  libswiftCore.dylib       String._bridgeToObjectiveCImpl() + 92
+2  libswiftFoundation.dylib URL.appendingPathComponent(_:) + 52
+3  Minis                    0x10013CD64      <- 删除闭包里 appendingPathComponent 的返回点
+4  Minis                    0x100128DF0      <- 0x100128DEC `bl 0x10013CB5C` 的返回点
+5  Minis                    0x100B87D8
+6  SwiftUI                  PlatformItemList.Item.alertAction
 ```
 
-删除是用户显式触发、且 `removeItem` 天然幂等（目标不存在时由 P 补丁按成功处理），
-去掉这个“一次性”短路不会带来副作用；尾部仍会把状态写回，UI 逻辑不受影响。
+栈帧 3 在补丁点 `0x10013CE70` **之前**，说明崩溃不是 P 引起的：是 G 把一次本应被挡住的调用
+放进了删除闭包，此时 `item` 已经被释放，`item+0x18` 的 name `String` 指向已回收内存，
+桥接成 `NSString` 时 `objc_msgSend` 拿到被破坏的类指针 → PAC 失败。
+
+判决依据：该状态在函数尾部（`0x100128DF8` 的 `[x21,#0x38]` 调用与 `0x100128E48` 的
+`State.wrappedValue.set`）会被还原，是正常的重入/生命周期保护，不是 bug。
+所以最终补丁**只保留 P**。
 
 ### P — “目标已不存在”按成功收尾（`0x10013CE70`）
 
