@@ -1,0 +1,91 @@
+name: Build fixed IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ipa:
+        description: '官方 IPA 下载地址（默认 build 60）'
+        required: false
+        default: 'https://github.com/3173270152/minis-pro/releases/download/build-60/Minis-unsigned.ipa'
+        type: string
+      app_name:
+        description: '产物名（不带 .ipa）'
+        required: false
+        default: 'MinisPro-folderfix'
+        type: string
+      sign:
+        description: '用 codesign 做 ad-hoc 签名 + 原版权限（TrollStore 会重签，选 yes 更稳妥）'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    name: 打补丁并打包
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - name: 检出
+        uses: actions/checkout@v4
+
+      - name: 环境
+        run: |
+          sw_vers
+          python3 --version
+          which codesign || true
+
+      - name: 下载官方 IPA
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          curl -fL --retry 5 --retry-delay 3 -o work/in.ipa "${{ inputs.source_ipa }}"
+          ls -l work/in.ipa
+
+      - name: 打补丁
+        run: |
+          set -euo pipefail
+          EXTRA=""
+          if [ "${{ inputs.sign }}" != "true" ]; then EXTRA="--no-sign"; fi
+          python3 tools/patch_minis.py \
+            --input work/in.ipa \
+            --output "${{ inputs.app_name }}-unsigned.ipa" \
+            --entitlements tools/entitlements.plist $EXTRA
+
+      - name: 校验
+        run: |
+          set -euo pipefail
+          python3 tools/verify_patch.py "${{ inputs.app_name }}-unsigned.ipa"
+          shasum -a 256 "${{ inputs.app_name }}-unsigned.ipa" | tee "${{ inputs.app_name }}-unsigned.ipa.sha256"
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.app_name }}-unsigned
+          path: |
+            ${{ inputs.app_name }}-unsigned.ipa
+            ${{ inputs.app_name }}-unsigned.ipa.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 发布 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="fix-$(date +%Y%m%d-%H%M%S)-r${{ github.run_number }}"
+          {
+            echo "## ${{ inputs.app_name }}"
+            echo ""
+            echo "- 基于: ${{ inputs.source_ipa }}"
+            echo "- 补丁: 工作区文件夹删除修复（2 处指令，见 docs/fix-workspace-folder-delete.md）"
+            echo "- 产物为未签名 IPA，TrollStore 直接装，其他方式自行重签"
+          } > notes.md
+          gh release create "$TAG" \
+            "${{ inputs.app_name }}-unsigned.ipa" \
+            "${{ inputs.app_name }}-unsigned.ipa.sha256" \
+            --title "${{ inputs.app_name }} $TAG" \
+            --notes-file notes.md \
+            --latest
