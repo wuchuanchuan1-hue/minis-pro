@@ -95,6 +95,9 @@ python3 tools/verify_patch.py MinisPro-folderfix-unsigned.ipa     # 校验两条
 
 ## 兼容性 / Compatibility
 
-- 补丁针对 **Minis Pro 1.8.0 build 60** 的主二进制（md5 `ddf78b51daa76f3dea59343d284766d5`）。
+- 补丁针对 **Minis Pro 1.8.0 build 60** 的主二进制，两个官方形态都已核对过：
+  `Minis-unsigned.ipa` 内为 `76514e5152f668c4e4ee8b537e45072d`（无签名），
+  加 ldid 签名后为 `ddf78b51daa76f3dea59343d284766d5`——两者 `__text` 完全相同，
+  文件长度差 632,404 字节正好是 `LC_CODE_SIGNATURE` 的长度。
 - 官方出新版本后，先用 `tools/patch_minis.py` 试跑：它会按签名匹配，匹配不到会明确报错，
   不会把错误地址改坏（此时需要重新定位这两个分支，见 docs）。

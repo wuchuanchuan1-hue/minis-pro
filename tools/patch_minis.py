@@ -45,7 +45,10 @@ IMAGE_BASE = 0x100000000
 
 # Known-good build 60 main binary (sanity check only, signature matching is authoritative)
 KNOWN_MD5 = {
-    'ddf78b51daa76f3dea59343d284766d5': 'Minis Pro 1.8.0 build 60 (unsigned/trollstore payload)',
+    # 官方 Minis-unsigned.ipa 的主二进制（无 LC_CODE_SIGNATURE）
+    '76514e5152f668c4e4ee8b537e45072d': 'Minis Pro 1.8.0 build 60 (Minis-unsigned.ipa payload)',
+    # 同一二进制的 ldid 签名版（TrollStore 包里的形态）
+    'ddf78b51daa76f3dea59343d284766d5': 'Minis Pro 1.8.0 build 60 (signed by ldid)',
 }
 
 PATCHES = [
