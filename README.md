@@ -18,23 +18,35 @@ then re-signed and repacked. Everything else stays byte-identical.
 
 ## 修复内容 / What is patched
 
-只改 **1 处、4 字节**：
+删除（主修复）：
 
 | # | 地址 / VA | 原始 / original | 修改 / patched | 作用 / effect |
 |---|---|---|---|---|
-| P | `0x10013CE70` | `cbz x21, 0x10013CDB8` (`0xB4FFFA55`) | `b 0x10013CDB8` (`0x17FFFFD2`) | 文件夹被“预删除”后，第二次 `removeItem` 必然 ENOENT 并走错误分支（不写云删除队列、不刷新列表）→ 把“目标已不存在”当作成功，走正常收尾：云删除入队 + 日志 + 刷新列表 |
+| **A** | `0x100120068` | `mov x0,x23` (`0xAA1703E0`) | `bl 0x10013A148` (`0x94006838`) | 确认框**构造时**（item 还有值）把它复制到缓存区 |
+| **B** | `0x100128D5C` | `b.ne 0x100128D7C` (`0x54000101`) | `bl 0x10013A184` (`0x9400450A`) | 确认按钮动作里 item 已被 SwiftUI 清成 nil 时，从缓存回填后继续删除 |
+| **D1** | `0x1001FFACC` | `tbz w0,#0,0x1001FFB70` (`0x36000520`) | `b 0x1001FFB70` (`0x14000029`) | `MountedFolderCoordinator` 拒绝删除“挂载目录内”的条目（工作区就是 bind mount），该错误被上层吞掉 → 跳过拒绝 |
+| **D2** | `0x1001FFB78` | `tbz w0,#0,0x1001FFCD8` (`0x36000B00`) | `b 0x1001FFCD8` (`0x14000058`) | 强制走 `NSFileManager removeItemAtURL:`，不走对本机无效的 `NSFileCoordinator` |
+| **P** | `0x10013CE70` | `cbz x21,0x10013CDB8` (`0xB4FFFA55`) | `b 0x10013CDB8` (`0x17FFFFD2`) | 文件夹被预删除后第二次 `removeItem` 必然 ENOENT → 按成功收尾（云删除入队 + 日志 + 刷新） |
 
-> **v1 曾额外打了一处 `0x100128D5C`（busy 标志旁路），已删除。**
-> 实测该处会把本应被「正在删除 / 已失效」状态挡住的调用放行进删除闭包，
-> 此时条目已经被释放，崩溃日志显示崩在 `URL.appendingPathComponent` 里的
-> `String._bridgeToObjectiveCImpl`（`EXC_BAD_ACCESS`，PAC 失败），
-> 栈为 `0x10013CD64` ← `0x100128DF0`（均在补丁点之前）。那条“标志永不清零”的判断是错的，
-> 该状态在函数尾部会被还原，属于正常的重入/生命周期保护，不能绕过。
+外加代码洞 `0x10013A148`（124 字节，原为 0 调用者的死代码）：cave A 缓存 item、cave B 回填。
+
+图标（缓解分享面板崩溃）：
+
+| 文件 | 规格 | 说明 |
+|---|---|---|
+| `AppIcon60x60@3x.png` | 180×180 | bundle 只有 @2x（120×120），@3x 机型会走 MobileIcons/CoreImage 缩放 |
+| `AppIcon76x76@3x~ipad.png` | 228×228 | iPad 同上 |
+
+图标由官方 1024×1024 `AlternateIcons/AppIcon-Light.png` 生成（与主图标逐像素一致）。
+
+> **踩过的坑**：
+> - `0x100128D5C` 直接改成 `b`（强行进入删除闭包）会在 iOS 15 上闪退——那时 item 是 nil，
+>   `URL.appendingPathComponent` 桥接 `String` 时拿到野指针（PAC 失败，栈 `0x10013CD64`）。
+>   正确做法是**从缓存回填**，不是绕过判空。
+> - 只补 @3x 图标**不能**消除分享面板崩溃（系统仍走 `Assets.car` 并缩放），详见
+>   [`docs/fix-workspace-folder-delete.md`](docs/fix-workspace-folder-delete.md) 的“已知限制”。
 
 详细的逆向过程见 [`docs/fix-workspace-folder-delete.md`](docs/fix-workspace-folder-delete.md)。
-
-See [`docs/fix-workspace-folder-delete.md`](docs/fix-workspace-folder-delete.md) for the full
-reverse-engineering notes (function addresses, call flow, why files work but folders don't).
 
 ---
 

@@ -145,6 +145,78 @@ KERN_INVALID_ADDRESS at 0x000001006001d8b0 (possible pointer authentication fail
 - 把错误分支改成刷新：错误分支不写云删除队列，云端会残留记录。
 - 钩住 `NSFileManager`：需要注入 dylib + 签名，TrollStore 外的安装方式更麻烦。
 
+## 3.2 真正的第一道门：SwiftUI 先清状态（cave A/B）
+
+只打 P / D1 / D2 时，日志里**完全没有** `[SessionFileTracker] FileBrowser delete`,
+也没有任何 realfs 事件——删除动作在入口就返回了，磁盘一个字节都没动。
+
+用探针确认（本次迭代临时把 `0x100128D5C` 改成 `bl` 到一段只写 stderr 的代码）：
+
+```
+[12:49:49] D1
+```
+
+`D1` 表示 `cmp w0,#1` 的 w0 == 1。这个 w0 来自
+`VWT[0x30] = getEnumTagSinglePayload(buffer, 1, T)`，即：**动作执行时待删除项是 nil**。
+
+原因：确认框是用 `.alert(item: $pending)` 弹的。iOS 15 的 SwiftUI 在用户点“删除”后，
+会**先把 binding 置 nil，再调用按钮的 action**。action 里读 `State.wrappedValue`
+得到 nil，代码走 bail 分支销毁值后直接返回——所以“点删除毫无反应”。
+
+### A：弹窗构造时把 item 缓存起来
+
+确认框标题要显示 `Delete "zz-delete-test"?`、副标题要算 `0 字节 · This action cannot be undone.`
+说明**构造时 item 还在**。构造点：
+
+```
+10011ffe8  mov  x8, x21
+10011ffec  ldr  x0, [x19, #0x150]
+10011fff0  bl   State.wrappedValue
+100120008  cmp  w0, #1
+10012000c  b.ne 0x100120038          ; 非 nil 才继续
+100120038  ...  复制 item 到 x23
+100120068  mov  x0, x23              ; ← 改成 bl caveA
+10012006c  bl   0x10013f258          ; 生成 “0 字节 · This action cannot be undone.”
+```
+
+cave A（`0x10013A148`，原为 0 调用者的死函数，可安全覆盖）：
+
+```
+ldr  x8,[x19,#0x188]        ; metadata
+ldur x9,[x8,#-8]            ; VWT
+ldr  x9,[x9,#0x10]          ; initializeWithCopy（会 retain 内部 String）
+adrp x0,BUF ; add x0,x0,#0x10
+mov  x1,x23                 ; 源 item
+mov  x2,x8                  ; metadata
+blr  x9
+adrp x8,BUF ; mov w9,#1 ; str w9,[x8]   ; 标记“缓存有效”
+mov  x0,x23                 ; 补回被替换的指令
+ret
+```
+
+`BUF = 0x107219000`，取自 `__DATA` 段末尾未被任何 section 覆盖的 zero-fill 空隙
+（`__noptrbss` 结束于 `0x107218660`，段结束于 `0x10721c000`），可写。
+
+### B：nil 时从缓存回填
+
+`0x100128D5C`（原 `b.ne`）改成 `bl caveB`：
+
+```
+cmp  w0,#1
+b.ne .body                  ; 非 nil → 原删除流程
+ldr  w9,[BUF] ; cbz w9,.bail ; 没有缓存 → 原 bail
+ldr  x9,[x21,#0x10]          ; initializeWithCopy
+mov  x0,x27                  ; 目标缓冲
+add  x1,BUF,#0x10            ; 缓存 item
+mov  x2,x24                  ; metadata
+blr  x9
+b    .body                   ; 继续删除
+.bail:   → 0x100128D60
+.body:   → 0x100128D7C
+```
+
+这样“确认 → 真删 → 云删除入队 → 刷新列表”整条链路才真正跑通。
+
 ## 3.1 输入指纹（确认补丁点没打错版本）
 
 | 形态 | 大小 | md5 | 说明 |
@@ -168,3 +240,41 @@ python3 tools/verify_patch.py fixed.ipa
 1. 校验 IPA 结构与 CRC；
 2. 取出主二进制，确认两处补丁字与期望一致、其余字节与官方 build 60 相同（除签名 blob）；
 3. 打印两条指令的 `llvm-objdump` 反汇编（`b 0x100128d7c` / `b 0x10013cdb8`）。
+
+
+## 5. 分享面板「更多」崩溃（已知限制）
+
+崩溃栈（与 app 自身代码无关，全在系统库）：
+
+```
+0  ???                                  0x0
+1  CoreImage   CI::GLContext::GLContext(...)                     + 548
+3  CoreImage   +[CIContext(Internal) internalContextWithEAGLContext:options:]
+5  MobileIcons +[CIContext(IconServicesAdditions) _MI_sharedIconCompositorContext]_block_invoke
+9  MobileIcons _LICGImageCreateCoreImageLanczosScaled
+11 MobileIcons ___createApplicationIconFromImage_block_invoke
+14 MobileIcons LICreateIconForImage
+15 UIKitCore   -[UIImage _applicationIconImageForFormat:precomposed:idiom:scale:]
+17 ShareSheet  -[UIAirDropActivity _activitySettingsImage]
+18 ShareSheet  __52-[_UIActivityUserDefaultsViewController viewDidLoad]_block_invoke
+Kernel Triage: VM - pmap_enter failed with resource shortage
+```
+
+即：分享面板的「编辑操作」列表要给 AirDrop 画图标 → UIKit 去取 app 图标 →
+MobileIcons 用 CoreImage 缩放 → iOS 15.4.1 上创建 GL 上下文失败（内核 pmap 资源不足）→ `0x0`。
+
+排查过的方向：
+
+| 尝试 | 结果 |
+|---|---|
+| bundle 只有 `AppIcon60x60@2x.png`（120×120），补 `AppIcon60x60@3x.png`（180×180） | **仍崩**，系统依旧走 `Assets.car`/缩放 |
+| 检查 `Assets.car`、`Info.plist` 的 `CFBundleIconFiles` / `CFBundleIconName` | 资源与官方一致 |
+| 内存 | 崩溃前 `footprint≈100MB`、`sys free≈1.4GB`、`pressure=normal`，不是普通内存压力 |
+
+结论：这是 **iOS 15.4.1 + MobileIcons/CoreImage + 本机 pmap 资源** 的系统层问题，
+和删除补丁无关（早期的 `05.txt` 在与删除补丁无关的版本上就是同一个栈）。
+app 层能做的只有“绕开这个系统调用”，例如用 swizzle 替换
+`-[UIAirDropActivity _activitySettingsImage]` 返回占位图——需要在 app 里注入
+constructor + objc runtime 调用，风险与收益不成比例，暂不纳入本仓库。
+
+规避：分享面板里不要点「更多」；或使用 app 内的其他导出入口。
