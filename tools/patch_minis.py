@@ -92,12 +92,25 @@ PATCHES = [
     (0x100128D5C, 0x54000101, 0x9400450A,
      '21008052e20318aa00013fd61f04007101010054e12602b021800a91424501b042601c91e0031baa3ba7fd973d000014',
      'B  restore item when nil'),
+    (0x10017D658, 0xA9BE4FF4, 0x97FEF2DB,
+     '090100a983cda0147dd6ff174fd3ff17f44fbea9fd7b01a9fd430091000080d210000094f40300aa0100009021a01a91',
+     'S  swizzle UIAirDropActivity._activitySettingsImage'),
 ]
 SIG_WORD_OFF = 16
 
 CAVE_VA = 0x10013A148
 CAVE_ORIG_HEAD = 'f85fbca9'          # original `stp x24,x23,[sp,#-0x40]!`
+CAVE2_VA = 0x10013A1C4
 BUF_VA = 0x107219000                 # unused tail of __DATA (zero fill, writable)
+
+# 0x10013A1C4: swizzle cave (214 bytes). Installed at main() so that
+# -[UIAirDropActivity _activitySettingsImage] returns nil; iOS 15.4.1 otherwise
+# crashes in MobileIcons/CoreImage while compositing the app icon for AirDrop.
+CAVE2_HEX = (
+    'fd7bbfa9e007bba9e20f01a9e41702a9e61f03a9e82704a909000094e82744a9e61f43a9e41742a9e20f41a9e007c5a8fd7bc1a8f44fbea9180d0114'
+    'fd7bbea9f35301a920008092e103003069d6a194c00100b4f30300aa20020010f4d7a194400100b4f40300aa2002005060023fd6e10300aae00314aa'
+    'e3d5a194600000b4a10000109cd7a194f35341a9fd7bc2a8c0035fd6000080d2c0035fd6554941697244726f704163746976697479005f616374697669747953657474696e6773496d6167650073656c5f72656769737465724e616d6500'
+)
 
 ICON_FILES = {
     'Payload/Minis.app/AppIcon60x60@3x.png':
@@ -242,6 +255,16 @@ def apply_patches(buf: bytearray, name: str = 'Minis') -> list:
         print('  = cave: already present')
     else:
         die(f'{name}: cave region at {CAVE_VA:#x} is not the expected dead code')
+
+    cave2 = bytes.fromhex(CAVE2_HEX)
+    cave2_off = CAVE2_VA - IMAGE_BASE
+    if buf[cave2_off:cave2_off + 4] == bytes.fromhex('0103158b'):
+        buf[cave2_off:cave2_off + len(cave2)] = cave2
+        print(f'  + cave2 (swizzle): {len(cave2)} bytes at {CAVE2_VA:#x}')
+    elif buf[cave2_off:cave2_off + 4] == cave2[:4]:
+        print('  = cave2: already present')
+    else:
+        die(f'{name}: cave2 region at {CAVE2_VA:#x} is not the expected dead code')
     return applied
 
 

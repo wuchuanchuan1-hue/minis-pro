@@ -21,6 +21,7 @@ PATCHES = [
     ('D2 force NSFileManager path', 0x1001FFB78, 0x14000058, '0x1001ffcd8'),
     ('A cache item on alert build', 0x100120068, 0x94006838, '0x10013a148'),
     ('B restore item when nil', 0x100128D5C, 0x9400450A, '0x10013a184'),
+    ('S swizzle AirDrop settings image', 0x10017D658, 0x97FEF2DB, '0x10013a1c4'),
 ]
 CAVE_VA = 0x10013A148
 ICONS = ['Payload/Minis.app/AppIcon60x60@3x.png',
@@ -62,12 +63,13 @@ def main() -> int:
         ok &= got == want
         print(f'[*] {label}: {va:#x} -> {got:#010x} [{status}]')
 
-    cave_off = CAVE_VA - BASE
-    if binary[cave_off:cave_off + 4] != bytes.fromhex('fd7bbfa9'):
-        print('[*] cave: MISSING or unexpected head')
-        ok = False
-    else:
-        print('[+] cave: present')
+    for label, va in (('cave(cache)', CAVE_VA), ('cave2(swizzle)', 0x10013A1C4)):
+        off = va - BASE
+        if binary[off:off + 4] != bytes.fromhex('fd7bbfa9'):
+            print(f'[*] {label}: MISSING or unexpected head')
+            ok = False
+        else:
+            print(f'[+] {label}: present')
 
     with zipfile.ZipFile(path) as z:
         for ic in ICONS:

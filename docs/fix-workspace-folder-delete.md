@@ -273,8 +273,24 @@ MobileIcons 用 CoreImage 缩放 → iOS 15.4.1 上创建 GL 上下文失败（�
 
 结论：这是 **iOS 15.4.1 + MobileIcons/CoreImage + 本机 pmap 资源** 的系统层问题，
 和删除补丁无关（早期的 `05.txt` 在与删除补丁无关的版本上就是同一个栈）。
-app 层能做的只有“绕开这个系统调用”，例如用 swizzle 替换
-`-[UIAirDropActivity _activitySettingsImage]` 返回占位图——需要在 app 里注入
-constructor + objc runtime 调用，风险与收益不成比例，暂不纳入本仓库。
 
-规避：分享面板里不要点「更多」；或使用 app 内的其他导出入口。
+### 最终采用的规避（补丁 S）
+
+在 `main`（`0x10017D658`）入口插入 `bl 0x10013A1C4`，跳板保存 `x29/x30` 与 `x0-x9`，
+然后：
+
+```
+dlsym(RTLD_DEFAULT, "sel_registerName")
+objc_getClass("UIAirDropActivity")          ; 取不到 → 跳过
+sel_registerName("_activitySettingsImage")
+class_getInstanceMethod(cls, sel)            ; 没有该方法 → 跳过
+method_setImplementation(method, imp_nil)    ; imp_nil: mov x0,#0; ret
+```
+
+每一步都有 `cbz` 兜底。恢复寄存器后重放被替换的 `stp` 并跳回 `main+4`。
+
+效果：分享面板「更多」能正常打开，不再崩；代价是**隔空投送一行没有图标**
+（方法返回 nil，系统不画图标）。隔空投送功能本身不受影响。
+
+> 踩坑：第一版跳板忘了保存 `x30`，`bl` 会覆盖 main 的返回地址，装上必在启动时崩。
+> 现在跳板开头 `stp x29,x30,[sp,#-0x10]!`、结尾 `ldp` 恢复后才重放原指令。
