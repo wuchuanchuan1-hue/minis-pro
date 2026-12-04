@@ -26,10 +26,10 @@ then re-signed and repacked. Everything else stays byte-identical.
 | **B** | `0x100128D5C` | `b.ne 0x100128D7C` (`0x54000101`) | `bl 0x10013A184` (`0x9400450A`) | 确认按钮动作里 item 已被 SwiftUI 清成 nil 时，从缓存回填后继续删除 |
 | **D1** | `0x1001FFACC` | `tbz w0,#0,0x1001FFB70` (`0x36000520`) | `b 0x1001FFB70` (`0x14000029`) | `MountedFolderCoordinator` 拒绝删除“挂载目录内”的条目（工作区就是 bind mount），该错误被上层吞掉 → 跳过拒绝 |
 | **D2** | `0x1001FFB78` | `tbz w0,#0,0x1001FFCD8` (`0x36000B00`) | `b 0x1001FFCD8` (`0x14000058`) | 强制走 `NSFileManager removeItemAtURL:`，不走对本机无效的 `NSFileCoordinator` |
-| **S** | `0x10017D658` | `stp x20,x19,[sp,#-0x20]!` (`0xA9BE4FF4`) | `bl 0x10013A1C4` (`0x97FEF2DB`) | `main` 入口注入：dlsym→`objc_getClass("UIAirDropActivity")`→替换 `_activitySettingsImage` 返回 nil，绕开 iOS 15.4.1 的 MobileIcons/CoreImage 崩溃 |
+| **S** | `0x10017D658` | `stp x20,x19,[sp,#-0x20]!` (`0xA9BE4FF4`) | `bl 0x10013A1C4` (`0x97FEF2DB`) | `main` 入口注入：把 `-[UIAirDropActivity _activitySettingsImage]` 换成转调 `_activityImage`（系统原生 AirDrop 图标），再用 `imageWithCGImage:scale:6.0` 缩到 ~29pt，绕开 iOS 15.4.1 的 MobileIcons/CoreImage 崩溃 |
 | **P** | `0x10013CE70` | `cbz x21,0x10013CDB8` (`0xB4FFFA55`) | `b 0x10013CDB8` (`0x17FFFFD2`) | 文件夹被预删除后第二次 `removeItem` 必然 ENOENT → 按成功收尾（云删除入队 + 日志 + 刷新） |
 
-外加两段代码洞（都是 0 调用者的死代码）：`0x10013A148`（124 字节，cave A 缓存 item / cave B 回填）与 `0x10013A1C4`（214 字节，main 的 swizzle 跳板）。
+外加两段代码洞（都是 0 调用者的死代码）：`0x10013A148`（124 字节，cave A 缓存 item / cave B 回填）与 `0x10013A1C4`（447 字节，main 的 swizzle 跳板 + AirDrop 图标处理）。
 
 图标（缓解分享面板崩溃）：
 

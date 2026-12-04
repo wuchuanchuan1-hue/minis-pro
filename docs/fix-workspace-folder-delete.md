@@ -281,16 +281,25 @@ MobileIcons 用 CoreImage 缩放 → iOS 15.4.1 上创建 GL 上下文失败（�
 
 ```
 dlsym(RTLD_DEFAULT, "sel_registerName")
-objc_getClass("UIAirDropActivity")          ; 取不到 → 跳过
+objc_getClass("UIAirDropActivity")            ; 取不到 → 跳过
 sel_registerName("_activitySettingsImage")
-class_getInstanceMethod(cls, sel)            ; 没有该方法 → 跳过
-method_setImplementation(method, imp_nil)    ; imp_nil: mov x0,#0; ret
+class_getInstanceMethod(cls, sel)              ; 没有该方法 → 跳过
+method_setImplementation(method, _imp_icon)    ; 换成下面的实现
 ```
 
-每一步都有 `cbz` 兜底。恢复寄存器后重放被替换的 `stp` 并跳回 `main+4`。
+`_imp_icon` 不再返回 nil，而是**转调系统自己的 `_activityImage`**
+（主分享面板用的那枚蓝色 AirDrop 图标，不会走 `_applicationIconImageForFormat`）：
 
-效果：分享面板「更多」能正常打开，不再崩；代价是**隔空投送一行没有图标**
-（方法返回 nil，系统不画图标）。隔空投送功能本身不受影响。
+```
+img = [self _activityImage]                    ; 系统原生 AirDrop 图标
+cg  = img.CGImage
+return [img.class imageWithCGImage:cg scale:6.0 orientation:0]
+```
 
-> 踩坑：第一版跳板忘了保存 `x30`，`bl` 会覆盖 main 的返回地址，装上必在启动时崩。
+`scale:6.0` 是量出来的：`_activityImage` 原图约 176px，列表里其他 activity 图标约 29pt，
+176/29 ≈ 6.07，取 6.0 后约 29.3pt，与「信息 / 邮件 / Filza」视觉齐平。
+
+> 踩坑 1：第一版跳板忘了保存 `x30`，`bl` 会覆盖 main 的返回地址，装上必在启动时崩。
 > 现在跳板开头 `stp x29,x30,[sp,#-0x10]!`、结尾 `ldp` 恢复后才重放原指令。
+> 踩坑 2：先试过返回 nil（图标空白）和手绘 PNG（用户不接受），最后发现 `_activityImage`
+> 就是系统原生图标；直接返回它时尺寸约 60pt 偏大，才加了 `imageWithCGImage:scale:6.0`。
