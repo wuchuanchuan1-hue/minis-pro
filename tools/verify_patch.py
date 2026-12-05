@@ -19,11 +19,12 @@ PATCHES = [
     ('P already-deleted -> success tail', 0x10013CE70, 0x17FFFFD2, '0x10013cdb8'),
     ('D1 skip mounted-folder refusal', 0x1001FFACC, 0x14000029, '0x1001ffb70'),
     ('D2 force NSFileManager path', 0x1001FFB78, 0x14000058, '0x1001ffcd8'),
-    ('A cache item on alert build', 0x100120068, 0x94006838, '0x10013a148'),
-    ('B restore item when nil', 0x100128D5C, 0x9400450A, '0x10013a184'),
-    ('S swizzle AirDrop settings image', 0x10017D658, 0x97FEF2DB, '0x10013a1c4'),
+    ('A cache item on alert build', 0x100120068, 0x9413FDA8, '0x10061f708'),
+    ('B restore item when nil', 0x100128D5C, 0x9413DA7A, '0x10061f744'),
+    ('S swizzle AirDrop settings image', 0x10017D658, 0x94519C0D, '0x1015e468c'),
 ]
-CAVE_VA = 0x10013A148
+CAVE_VA = 0x10061F708
+CAVE2_VA = 0x1015E468C
 ICONS = ['Payload/Minis.app/AppIcon60x60@3x.png',
          'Payload/Minis.app/AppIcon76x76@3x~ipad.png']
 BASE = 0x100000000
@@ -63,9 +64,9 @@ def main() -> int:
         ok &= got == want
         print(f'[*] {label}: {va:#x} -> {got:#010x} [{status}]')
 
-    for label, va in (('cave(cache)', CAVE_VA), ('cave2(swizzle)', 0x10013A1C4)):
+    for label, va in (('cave(cache)', CAVE_VA), ('cave2(swizzle)', CAVE2_VA)):
         off = va - BASE
-        if binary[off:off + 4] != bytes.fromhex('fd7bbfa9'):
+        if binary[off:off + 4] not in (bytes.fromhex('fd7bbfa9'), bytes.fromhex('fd7bbea9')):
             print(f'[*] {label}: MISSING or unexpected head')
             ok = False
         else:

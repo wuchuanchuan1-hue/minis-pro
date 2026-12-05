@@ -303,3 +303,70 @@ return [img.class imageWithCGImage:cg scale:6.0 orientation:0]
 > 现在跳板开头 `stp x29,x30,[sp,#-0x10]!`、结尾 `ldp` 恢复后才重放原指令。
 > 踩坑 2：先试过返回 nil（图标空白）和手绘 PNG（用户不接受），最后发现 `_activityImage`
 > 就是系统原生图标；直接返回它时尺寸约 60pt 偏大，才加了 `imageWithCGImage:scale:6.0`。
+
+
+## 6. 致命教训：cave 选址（2026-12-05）
+
+### 症状
+
+导出面板第一次空白、第二次 `SIGBUS` 跳进 `MALLOC_NANO`（返回地址低 32 位恒为 `0x1d80`），
+分享面板「更多」也崩 —— 与删除补丁完全无关的 UI 全崩。
+
+### 根因
+
+最初把 cave 放在 `0x10013A148`（124 B）与 `0x10013A1C4`（447 B），依据是
+“`0 callers` + 0 个 8 字节指针引用 = 死代码”。**这个判断是错的。**
+
+那四段其实是 `UIViewControllerRepresentable` 的默认实现：
+
+| 地址 | 身份 |
+|---|---|
+| `0x10013A148` | `makeCoordinator` |
+| `0x10013A288` | `_makeView(view:inputs:)` |
+| `0x10013A2F0` | `_makeViewList(view:inputs:)` |
+| `0x10013A358` | `body` |
+
+Swift **witness 表**和 ObjC method list 用 **int32 相对偏移**引用函数，`bl` 扫描和
+chained-fixup 指针扫描都看不到。用“把每个 4 字节按 int32 解释、`base+rel == target`”
+一查，四个函数各有 1 处 `__const` 相对引用，全部命中。
+
+《文档选择器 / 导出面板》就是 `UIViewControllerRepresentable`，所以覆盖这几个函数后：
+`makeCoordinator` 坏 → 面板建不起来（空白）；`_makeView`/`_makeViewList`/`body` 坏 →
+第二次更新跳到垃圾地址（SIGBUS）。
+
+### 安全的 cave 选址法
+
+1. 找**连续相同填充指令**（`0xD4200020` = `brk #1`），跳过 `d4200020` 短段；
+2. 校验区域内**没有任何函数入口**（LC_FUNCTION_STARTS）；
+3. 校验**没有任何 int32 相对引用**指向该区域（witness / objc / 其它）；
+4. 校验前一条指令是 `ret` / `br` / 不返回的 `bl`（不能 fallthrough 进填充区）；
+5. 迁移 cave 时，`adrp` / `b` / `bcond` / `cbz` **全部按新基址重算**，
+   内部标签的目标要加 `new - old` 位移。
+
+最终采用：
+
+| cave | 地址 | 大小 | 容器 |
+|---|---|---|---|
+| 删除缓存/回填 | `0x10061F708` | 124 B | 252 B（`0x10061F708-0x10061F804`）|
+| AirDrop swizzle | `0x1015E468C` | 345 B | 352 B（`0x1015E468C-0x1015E47EC`）|
+
+### 第二个教训：scratch 内存必须分开
+
+两段 cave 最初都写 `0x107219000`：cave1 用 `+0x10` 存待删除项副本，cave2 用 `+0x10`
+存 `drawInRect:` 选择器。删过文件后再打开「更多」，cave2 把对象指针当 SEL 用 →
+`___forwarding___` → `_platform_strlen` 崩。
+
+现在 cave1 用 `0x107219000`，cave2 用 `0x10721B000`（同一零填充尾，段止 `0x10721C000`）。
+
+### 第三个教训：SEL 不是函数
+
+`_imp_icon` 里曾写成 `blr x1`（x1 = `sel_registerName` 返回的 SEL），
+直接跳到 `__OBJC_RO` 里的字符串上执行 → `SIGBUS`。
+必须 `objc_msgSend(self, sel)`。
+
+### 当前已知限制
+
+「导出」首次打开面板空白（第二次正常，或先导出任意其它文件后再导出即可）。
+这是 app 自身 `ExportPreviewSheet` 的首次呈现状态问题，与上述补丁无关：
+`ExportPreviewSheet` / `DocumentExportView` / `DocumentExportPicker` 是 app 自己的 SwiftUI 视图，
+不走 `UIDocumentPickerViewController`（后者只在“保存到文件”里用）。

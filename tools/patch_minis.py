@@ -28,17 +28,17 @@ Patches
       Force the plain NSFileManager removeItemAtURL: path instead of the
       NSFileCoordinator path, which cannot work for the session workspace.
 
-  A   0x100120068   mov x0,x23  ->  bl 0x10013A148   (caveA)
+  A   0x100120068   mov x0,x23  ->  bl 0x10061F708   (caveA)
       The alert title/message builder runs while the pending item still exists.
       Cache a copy of it (VWT initializeWithCopy) in a scratch buffer.
 
-  B   0x100128D5C   b.ne 0x100128D7C  ->  bl 0x10013A184   (caveB)
+  B   0x100128D5C   b.ne 0x100128D7C  ->  bl 0x10061F744   (caveB)
       On iOS 15 SwiftUI clears the alert's `item` binding *before* invoking the
       confirm button's action, so the action sees nil and returns without
       deleting anything.  When the value is nil, copy the cached item back and
       continue with the delete.
 
-  Cave 0x10013A148 (0x7c bytes, dead code region, 0 callers)
+  Cave 0x10061F708 (0x7c bytes, `brk #1` filler run 0x10061F708-0x10061F804)
       caveA: cache the item;  caveB: restore it when nil.
 
   Icons
@@ -86,30 +86,40 @@ PATCHES = [
     (0x1001FFB78, 0x36000B00, 0x14000058,
      'ff030291c0035fd6e00314aa6a020094000b0036ff1b00f9681f02f0002547f970c19e9485db9e94f70300aa6da69e94',
      'D2 force NSFileManager path'),
-    (0x100120068, 0xAA1703E0, 0x94006838,
+    (0x100120068, 0xAA1703E0, 0x9413FDA8,
      '627241b9648e55a9382aa294f40300aae00317aa7b7c0094f60300aafb0301aae00314aac343a294e00317aae10318aa',
      'A  cache item on alert build'),
-    (0x100128D5C, 0x54000101, 0x9400450A,
+    (0x100128D5C, 0x54000101, 0x9413DA7A,
      '21008052e20318aa00013fd61f04007101010054e12602b021800a91424501b042601c91e0031baa3ba7fd973d000014',
      'B  restore item when nil'),
-    (0x10017D658, 0xA9BE4FF4, 0x97FEF2DB,
+    (0x10017D658, 0xA9BE4FF4, 0x94519C0D,
      '090100a983cda0147dd6ff174fd3ff17f44fbea9fd7b01a9fd430091000080d210000094f40300aa0100009021a01a91',
      'S  swizzle UIAirDropActivity._activitySettingsImage'),
 ]
 SIG_WORD_OFF = 16
 
-CAVE_VA = 0x10013A148
-CAVE_ORIG_HEAD = 'f85fbca9'          # original `stp x24,x23,[sp,#-0x40]!`
-CAVE2_VA = 0x10013A1C4
-BUF_VA = 0x107219000                 # unused tail of __DATA (zero fill, writable)
+CAVE_VA = 0x10061F708
+CAVE_ORIG_HEAD = '200020d4'          # `brk #1` filler — real code cave, no func entry / no relative refs
+CAVE2_VA = 0x1015E468C
+BUF_VA = 0x107219000                 # cave1 scratch (delete cache)
+BUF2_VA = 0x10721B000                # cave2 scratch (swizzle sels) — 必须与 BUF_VA 分开
 
-# 0x10013A1C4: swizzle cave (214 bytes). Installed at main() so that
-# -[UIAirDropActivity _activitySettingsImage] returns nil; iOS 15.4.1 otherwise
-# crashes in MobileIcons/CoreImage while compositing the app icon for AirDrop.
+# 0x1015E468C: swizzle cave (345 bytes) in a real `brk #1` filler run
+# (0x1015E468C-0x1015E47EC, 352 B). Installed from main() so that
+# -[UIAirDropActivity _activitySettingsImage] returns a freshly rendered copy of
+# the system `_activityImage` at 29pt; iOS 15.4.1 otherwise crashes in
+# MobileIcons/CoreImage while compositing the app icon for AirDrop.
 CAVE2_HEX = (
-    'fd7bbfa9e007bba9e20f01a9e41702a9e61f03a9e82704a909000094e82744a9e61f43a9e41742a9e20f41a9e007c5a8fd7bc1a8f44fbea9180d0114fd7bbea9f35301a9200080922109003069d6a194000200b4f30300aaea8603f0530500f920070010f2d7a194400100b4f40300aa2007005060023fd6e10300aae00314aae1d5a194600000b4a10000109ad7a194f35341a9fd7b'
-    'c2a8c0035fd6fd7bbda9f35301a9f55b02a9f30300aaea8603f0540540f9f40300b42006005080023fd6e10300aae00313aae5d7a194200300b4f50300aac005003080023fd6e10300aae00315aaded7a194400200b4f60300aa2005003080023fd6e10300aae00315aad7d7a194600100b4f30300aa6004007080023fd6e10300aae00313aae20316aa0010631e030080d2cdd7a194'
-    '02000014000080d2f55b42a9f35341a9fd7bc3a8c0035fd6554941697244726f704163746976697479005f616374697669747953657474696e6773496d6167650073656c5f72656769737465724e616d65005f6163746976697479496d616765004347496d61676500636c61737300696d616765576974684347496d6167653a7363616c653a6f7269656e746174696f6e3a00'
+    'fd7bbea9e00701a92000809201090030462d4f94c00200b4f30300aa0009005060023fd6'
+    'aae102f0400500f90009003060023fd6aae102f0400900f940060010c92e4f94400100b4'
+    'f40300aa4006005060023fd6e10300aae00314aab82c4f94600000b4c1000010712e4f94'
+    'e00741a9fd7bc2a8f44fbea9d663ae17fd7bbea9f35301a9f30300aaaae102f0410540f9'
+    '210300b4e00313aabf2e4f94c00200b4f40300aa00b0671e01b0671e00008052e203679e'
+    '672b4f94e00314aaaae102f0410940f9610100b4e003679ee103679e02b0671e03b0671e'
+    'af2e4f94662b4f94f30300aa5e2b4f94e00313aa030000145b2b4f94000080d2f35341a9'
+    'fd7bc2a8c0035fd6554941697244726f704163746976697479005f616374697669747953'
+    '657474696e6773496d6167650073656c5f72656769737465724e616d65005f6163746976'
+    '697479496d6167650064726177496e526563743a00'
 )
 
 ICON_FILES = {
@@ -258,7 +268,7 @@ def apply_patches(buf: bytearray, name: str = 'Minis') -> list:
 
     cave2 = bytes.fromhex(CAVE2_HEX)
     cave2_off = CAVE2_VA - IMAGE_BASE
-    if buf[cave2_off:cave2_off + 4] == bytes.fromhex('0103158b'):
+    if buf[cave2_off:cave2_off + 4] == bytes.fromhex(CAVE_ORIG_HEAD):
         buf[cave2_off:cave2_off + len(cave2)] = cave2
         print(f'  + cave2 (swizzle): {len(cave2)} bytes at {CAVE2_VA:#x}')
     elif buf[cave2_off:cave2_off + 4] == cave2[:4]:
