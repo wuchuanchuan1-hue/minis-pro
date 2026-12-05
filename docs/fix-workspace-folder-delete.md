@@ -364,9 +364,61 @@ chained-fixup 指针扫描都看不到。用“把每个 4 字节按 int32 解�
 直接跳到 `__OBJC_RO` 里的字符串上执行 → `SIGBUS`。
 必须 `objc_msgSend(self, sel)`。
 
-### 当前已知限制
+### 当前已知限制：「导出」首次打开面板空白
 
-「导出」首次打开面板空白（第二次正常，或先导出任意其它文件后再导出即可）。
-这是 app 自身 `ExportPreviewSheet` 的首次呈现状态问题，与上述补丁无关：
-`ExportPreviewSheet` / `DocumentExportView` / `DocumentExportPicker` 是 app 自己的 SwiftUI 视图，
-不走 `UIDocumentPickerViewController`（后者只在“保存到文件”里用）。
+**结论：原版 bug，与本补丁无关。** 用零补丁包（仅 ldid 重签，`__text` 与官方 build-60 逐字节 0 差异）
+实测首次导出同样空白。
+
+#### 证据链
+
+1. 导出**不走** `UIDocumentPickerViewController`：三处 `initForExportingURLs:` 调用点
+   （`0x1007BE76C` / `0x1011B513C` / `0x101517EDC`）上的探针在整个导出流程中**一次都没触发**。
+   那三处只在「保存到文件」时使用。
+2. 从 `__swift5_types`（`0x102eb32d4`，size `0x26bc`）解析出真实类型结构：
+
+   ```
+   ExportPreviewSheet @0x102b994ac (struct) 字段：
+       fileURL, previewURL, summary,
+       _presentationMode, _showShareSheet, _showFilePicker, _copied,
+       _previewText, _fileSize, _isLoadingPreview, previewLimit
+   DocumentExportView @0x102b8744c: fileURL, _shareRelayPresentation
+   DocumentExportPicker @0x102b9942c
+   TextFilePreview @0x102b875a8: url, item, _loadState(loading/loaded/failed/rendered)
+   ```
+
+   `_isLoadingPreview` / `previewURL` / `_previewText` 就是“空白”的开关。
+3. 推断：首次呈现时异步生成预览副本尚未完成 → 加载落空 → `_isLoadingPreview` 变回 false 但
+   `_previewText`/`previewURL` 仍为 nil → body 渲染为空。第二次打开时副本/结果已缓存 → 正常。
+
+#### 为什么没有继续修
+
+该二进制**不含 app 自身类型的 mangled 名**（只有协议 conformance 的 `$s7SwiftUI...P` 与
+`__swift5_reflstr` 里的明文名），写入 `_isLoadingPreview` 的代码是 **SwiftUI body 闭包内部的
+内联代码**，没有函数边界、没有符号、没有字符串锚点可循。盲改需要多轮真机试错，
+而前两次盲改已经造成过 UI 崩溃（witness 表覆盖、SEL 当函数指针）。
+
+#### 规避
+
+- 面板空白时**关掉再点一次**导出即可；
+- 或先导出任意一个小文件“热身”，之后所有导出都正常。
+
+#### 解出的附加信息
+
+`__swift5_types` 枚举出的相关类型（kind 17 = struct / 16 = class）：
+
+| 类型 | 描述符 |
+|---|---|
+| `FileBrowserViewModel` | `0x102b86ef4` (class) |
+| `FileBrowserView` | `0x102b87314` |
+| `FileBrowserRow` | `0x102b8747c` |
+| `FilePreviewSheet` | `0x102b87424` |
+| `QuickLookPreview` | `0x102b87578` |
+| `DocumentExportView` | `0x102b8744c` |
+| `ExportSummary` | `0x102b99484` |
+| `ExportPreviewSheet` | `0x102b994ac` |
+| `DocumentExportPicker` | `0x102b9942c` |
+
+字段描述符解析法：`desc + 16 + fieldDescriptorRel` 得字段描述符；
+`+0` mangledType(i32 rel)、`+4` superclass、`+8` kind(u16)、`+10` fieldRecordSize(u16)、
+`+12` numFields(u32)，记录从 `+16` 起每条 12 字节
+（`flags u32 | mangledType i32 rel | fieldName i32 rel`）。
